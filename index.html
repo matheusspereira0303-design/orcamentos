@@ -741,7 +741,7 @@ function load(o){F.forEach(f=>{if(o[f]!==undefined)$(f).value=o[f]});if(!o.oSit)
 let dt;function draft(){clearTimeout(dt);dt=setTimeout(()=>{try{localStorage.setItem('orc-draft',JSON.stringify({id:curId,s:state()}))}catch(e){}},400)}
 F.forEach(f=>$(f).addEventListener('input',draft));
 async function nextNum(){const y=new Date().getFullYear();let n=1;
- if(db){try{const s=await db.doc('config/contador').get();if(s.exists){const d=s.data();n=d.ano===y?d.n+1:1}}catch(e){}}
+ if(db){try{const s=await db.doc('config/contador').get();if(s.exists){const d=s.data();n=d.ano===y?d.n+1:1}}catch(e){Object.values(lh()).forEach(o=>{const m=String(o.oNum||'').match(/^(\d{5})(\d{4})$/);if(m&&+m[2]===y)n=Math.max(n,+m[1]+1)})}}
  else{try{const d=JSON.parse(localStorage.getItem('orc-cont')||'null');if(d&&d.ano===y)n=d.n+1}catch(e){}}
  return{n,y,txt:String(n).padStart(5,'0')+y}}
 async function novo(){curId=null;items=[];F.forEach(f=>$(f).value='');$('oVal').value=30;$('oSit').value=SIT[0];$('oData').value=today();
@@ -925,20 +925,41 @@ async function catNuvem(){try{const s=await db.doc('config/catalogo').get();if(s
  try{const c=JSON.parse(localStorage.getItem('orc-cat')||'null');if(c)setCat(c);else $('catInfo').textContent='Catálogo indisponível sem internet.'}catch(e){}}
 /* ---------- nuvem (Supabase) ---------- */
 function E(r){if(r&&r.error)throw r.error;return r}
-function mkDb(){const snap=(v)=>({exists:v!=null,data:()=>v});
+function mkDb(){const rede=()=>{if(nuvemFora)throw new TypeError('Failed to fetch')};const snap=(v)=>({exists:v!=null,data:()=>v});
  return{doc(p){const[c,id]=p.split('/');return{
-   async get(){if(c==='config'){const r=E(await sb.from('config').select('valor').eq('chave',id).maybeSingle());return snap(r.data?r.data.valor:null)}
+   async get(){rede();if(c==='config'){const r=E(await sb.from('config').select('valor').eq('chave',id).maybeSingle());return snap(r.data?r.data.valor:null)}
      const r=E(await sb.from('orcamentos').select('dados,autor').eq('id',id).maybeSingle());return snap(r.data?{...r.data.dados,autor:r.data.autor}:null)},
-   async set(v){if(c==='config'){if(id==='contador'){E(await sb.rpc('proximo_numero',{usado:v.n}));return}E(await sb.from('config').upsert({chave:id,valor:v}));return}
+   async set(v){rede();if(c==='config'){if(id==='contador'){E(await sb.rpc('proximo_numero',{usado:v.n}));return}E(await sb.from('config').upsert({chave:id,valor:v}));return}
      const{autor,...s}=v;E(await sb.from('orcamentos').upsert({id,num:s.oNum||'',escola:s.cNome||'',total:+s.total||0,dados:s,saved_at:s.savedAt||Date.now(),situacao:s.oSit||SIT[0],data_orc:/^\d{4}-\d\d-\d\d$/.test(s.oData||'')?s.oData:null}))},
-   async delete(){E(await sb.from('orcamentos').delete().eq('id',id))}}},
-  collection(c){const q={orderBy(){return q},limit(){return q},async get(){const r=E(await sb.from('orcamentos').select('id,dados,autor,saved_at').order('saved_at',{ascending:false}).limit(1000));
+   async delete(){rede();E(await sb.from('orcamentos').delete().eq('id',id))}}},
+  collection(c){const q={orderBy(){return q},limit(){return q},async get(){rede();const r=E(await sb.from('orcamentos').select('id,dados,autor,saved_at').order('saved_at',{ascending:false}).limit(1000));
    return{docs:r.data.map(x=>({id:x.id,data:()=>({...x.dados,autor:x.autor,savedAt:x.dados.savedAt||x.saved_at})}))}}};return q}}}
 const gate=(on)=>$('gate').classList.toggle('hide',!on);
 function gmsg(t){$('gMsg').textContent=t||''}
 let cadastro=false;
 $('gTroca').onclick=()=>{cadastro=!cadastro;$('gNomeB').classList.toggle('hide',!cadastro);$('gTit').textContent=cadastro?'Criar cadastro':'Entrar';$('gOk').textContent=cadastro?'Criar cadastro':'Entrar';$('gTroca').textContent=cadastro?'Já tenho cadastro: entrar':'Não tenho cadastro: criar agora';$('gSenha').autocomplete=cadastro?'new-password':'current-password';gmsg('')};
-async function perfil(uid){try{const r=E(await sb.from('perfis').select('*').eq('id',uid).maybeSingle());if(r.data){localStorage.setItem('orc-me',JSON.stringify(r.data));return r.data}}catch(e){if(!navigator.onLine||String(e.message||e).match(/fetch|network/i)){try{const c=JSON.parse(localStorage.getItem('orc-me')||'null');if(c&&c.id===uid)return c}catch(x){}}}return null}
+/* A nuvem fora do ar não pode derrubar o login: o Supabase só preserva a sessão em erro de rede,
+   então as respostas de "servidor fora" (ex.: 540 = projeto pausado) viram erro de rede. O Safari
+   chama esse erro de "Load failed"; aqui ele vira sempre "Failed to fetch". */
+let nuvemFora=false;
+async function supaFetch(u,o){let r;try{r=await fetch(u,o)}catch(e){if(e&&e.name==='AbortError')throw e;throw new TypeError('Failed to fetch')}
+ if(r.status>=502||(r.status>=500&&/\/auth\/v1\/token\?grant_type=refresh_token/.test(String(u&&u.url||u))))throw new TypeError('Failed to fetch');return r}
+const semRede=e=>!navigator.onLine||/fetch|network/i.test(String(e&&e.message||e));
+const TXT_FORA='A nuvem não respondeu. Verifique a internet e tente de novo em alguns minutos.';
+function sessaoGuardada(){try{const s=JSON.parse(localStorage.getItem('orc-auth')||'null');return s&&s.refresh_token&&s.user&&s.user.id?s:null}catch(e){return null}}
+function perfilGuardado(uid){try{const c=JSON.parse(localStorage.getItem('orc-me')||'null');return c&&c.id===uid?c:null}catch(e){return null}}
+async function perfil(uid){try{const r=E(await sb.from('perfis').select('*').eq('id',uid).maybeSingle());if(r.data){localStorage.setItem('orc-me',JSON.stringify(r.data));return r.data}}catch(e){if(semRede(e)){const c=perfilGuardado(uid);if(c)nuvemFora=true;return c}}return null}
+/* entrou com os dados guardados: tenta a nuvem de novo até ela voltar */
+function esperaNuvem(){setTimeout(async()=>{try{
+  const{data:{session}}=await sb.auth.getSession();
+  if(!session){if(sessaoGuardada())return esperaNuvem();location.reload();return}
+  const r=E(await sb.from('perfis').select('*').eq('id',session.user.id).maybeSingle());
+  if(!r.data||!r.data.ativo){location.reload();return}
+  localStorage.setItem('orc-me',JSON.stringify(r.data));me=r.data;nuvemFora=false;mostraEu();
+  await doNuvem();escCacheAtualiza();getRows().then(()=>{if(!$('vIni').classList.contains('hide'))inicio()});
+ }catch(e){esperaNuvem()}},15000)}
+function mostraEu(){$('meNome').textContent=(me.nome||me.email)+(nuvemFora?' (sem conexão com a nuvem)':'');$('tUsu').classList.toggle('hide',me.papel!=='admin')}
+async function doNuvem(){try{const s=await db.doc('config/empresa').get();if(s.exists){emp={...s.data()};localStorage.setItem('orc-emp',JSON.stringify(emp))}}catch(e){}fixEnd();fixCar();await catNuvem()}
 function login(){return new Promise(res=>{gate(true);$('gForm').classList.remove('hide');$('gEspera').classList.add('hide');$('gSair').classList.add('hide');
  const go=async()=>{const em=$('gEmail').value.trim(),pw=$('gSenha').value,nm=$('gNome').value.trim();
   if(!em||!pw){gmsg('Preencha e-mail e senha.');return}if(cadastro&&!nm){gmsg('Preencha seu nome.');return}if(cadastro&&pw.length<6){gmsg('A senha precisa ter pelo menos 6 caracteres.');return}
@@ -946,23 +967,26 @@ function login(){return new Promise(res=>{gate(true);$('gForm').classList.remove
   try{let r;if(cadastro){r=await sb.auth.signUp({email:em,password:pw,options:{data:{nome:nm}}});if(r.error)throw r.error;if(!r.data.session){gmsg('Cadastro criado. Confirme pelo link enviado ao seu e-mail e depois entre.');cadastro=true;$('gTroca').click();return}}
    else{r=await sb.auth.signInWithPassword({email:em,password:pw});if(r.error)throw r.error}
    res(r.data.session)}
-  catch(e){const s=String(e.message||e);gmsg(/Invalid login/i.test(s)?'E-mail ou senha incorretos.':/already registered/i.test(s)?'Este e-mail já tem cadastro: use "Já tenho cadastro".':/fetch|network/i.test(s)?'Sem internet. Conecte-se para entrar pela primeira vez.':/Email not confirmed/i.test(s)?'Confirme o cadastro pelo link enviado ao seu e-mail.':'Não foi possível: '+s)}
+  catch(e){const s=String(e.message||e);gmsg(/Invalid login/i.test(s)?'E-mail ou senha incorretos.':/already registered/i.test(s)?'Este e-mail já tem cadastro: use "Já tenho cadastro".':/fetch|network/i.test(s)?TXT_FORA:/Email not confirmed/i.test(s)?'Confirme o cadastro pelo link enviado ao seu e-mail.':'Não foi possível: '+s)}
   finally{$('gOk').disabled=false}};
  $('gOk').onclick=go;$('gSenha').onkeydown=e=>{if(e.key==='Enter')go()}})}
-async function sair(){try{await sb.auth.signOut()}catch(e){}try{localStorage.removeItem('orc-me');localStorage.removeItem('orc-draft')}catch(e){}location.reload()}
+async function sair(){try{await Promise.race([sb.auth.signOut(),new Promise(r=>setTimeout(r,5000))])}catch(e){}try{localStorage.removeItem('orc-auth');localStorage.removeItem('orc-me');localStorage.removeItem('orc-draft')}catch(e){}location.reload()}
 $('bSair').onclick=sair;$('gSair').onclick=sair;
 async function entrar(){
- let{data:{session}}=await sb.auth.getSession().catch(()=>({data:{}}));
+ /* com a nuvem fora, a renovação do login insiste por até 30 s; depois de 6 s entra com o que está guardado */
+ const g=sessaoGuardada();
+ let{data:{session}}=await Promise.race([sb.auth.getSession().catch(()=>({data:{}})),new Promise(r=>setTimeout(()=>r({data:{}}),g&&perfilGuardado(g.user.id)?6000:40000))]);
+ if(!session){const s=sessaoGuardada(),c=s&&perfilGuardado(s.user.id);if(c){session=s;nuvemFora=true}}
  if(!session)session=await login();
- for(;;){me=await perfil(session.user.id);
+ for(;;){me=nuvemFora?perfilGuardado(session.user.id):await perfil(session.user.id);
   if(me&&me.ativo)break;
   gate(true);$('gForm').classList.add('hide');$('gEspera').classList.remove('hide');$('gSair').classList.remove('hide');
   gmsg(me?'':'Não foi possível confirmar seu acesso agora. Verifique a internet.');
-  await new Promise(r=>$('gDeNovo').onclick=r);gmsg('')}
+  await new Promise(r=>$('gDeNovo').onclick=r);gmsg('');nuvemFora=false}
  gate(false);
  const old=localStorage.getItem('orc-hist');if(old&&!localStorage.getItem(HK('orc-hist'))){localStorage.setItem(HK('orc-hist'),old);localStorage.removeItem('orc-hist')}
- $('tEsc').classList.remove('hide');$('kBox').classList.remove('hide');setTimeout(escCacheAtualiza,1500);$('meNome').textContent=me.nome||me.email;$('me').classList.remove('hide');$('tUsu').classList.toggle('hide',me.papel!=='admin');
- db=mkDb();}
+ $('tEsc').classList.remove('hide');$('kBox').classList.remove('hide');setTimeout(escCacheAtualiza,1500);mostraEu();$('me').classList.remove('hide');
+ db=mkDb();if(nuvemFora)esperaNuvem()}
 async function usuarios(){const t=$('usu'),m=$('usuMsg');m.textContent='Carregando…';m.classList.remove('hide');t.innerHTML='';
  try{const r=E(await sb.from('perfis').select('*').order('criado_em'));const L=r.data;if(!L.length){m.textContent='Nenhum usuário.';return}m.classList.add('hide');
   t.innerHTML=L.map(u=>`<tr><td>${esc(u.nome||'')}</td><td>${esc(u.email||'')}</td><td>${u.ativo?'Ativo':'<b style="color:#b38a00">Aguardando</b>'}</td><td>${u.papel==='admin'?'Administrador':'Vendedor'}</td><td style="white-space:nowrap">${u.id===me.id?'<small>(você)</small>':`<button data-a="${esc(u.id)}">${u.ativo?'Bloquear':'Aprovar'}</button> <button data-p="${esc(u.id)}">${u.papel==='admin'?'Tornar vendedor':'Tornar admin'}</button>`}</td></tr>`).join('');
@@ -981,8 +1005,8 @@ function fixCar(){if(!emp.semCarimbo&&(!emp.carimbo||emp.carimboPadrao)){emp.car
 fixCar();
 if(d&&d.s){curId=d.id;load(d.s)}else{$('oData').value=today();render()}
 (async()=>{
- if(window.SUPA&&SUPA.url&&SUPA.key&&window.supabase){sb=supabase.createClient(SUPA.url,SUPA.key,{auth:{persistSession:true,autoRefreshToken:true,storageKey:'orc-auth'}});
-  await entrar();try{const s=await db.doc('config/empresa').get();if(s.exists){emp={...s.data()};localStorage.setItem('orc-emp',JSON.stringify(emp))}}catch(e){}fixEnd();fixCar();await catNuvem();}
+ if(window.SUPA&&SUPA.url&&SUPA.key&&window.supabase){sb=supabase.createClient(SUPA.url,SUPA.key,{auth:{persistSession:true,autoRefreshToken:true,storageKey:'orc-auth'},global:{fetch:supaFetch}});
+  await entrar();await doNuvem();}
  const w=sb?null:window.claude;
  if(w&&w.use){
   w.use('downloads').then(x=>{dl=x;if(!x)$('bPdf').title='Download indisponível nesta visualização'});

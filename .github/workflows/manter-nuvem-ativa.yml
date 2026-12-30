@@ -1,0 +1,54 @@
+# O Supabase grátis pausa o projeto depois de uma semana com pouco uso do banco.
+# Este agendamento faz algumas consultas por dia para isso não acontecer.
+# Usa só a chave pública, a mesma que já está no index.html.
+name: Manter a nuvem ativa
+
+on:
+  schedule:
+    - cron: '23 3,9,15,21 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: manter-nuvem-ativa
+
+jobs:
+  consultar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Consultar o banco
+        env:
+          URL: https://bjzsnuodsegzitqlatwp.supabase.co
+          CHAVE: sb_publishable_kC_aCm5WwNNwe1NVoUeDkA_ZY0kDEt0
+        run: |
+          # sou_ativo() lê a tabela perfis; sem login a resposta certa é "false".
+          for i in 1 2 3; do
+            resposta=$(curl -sS --fail-with-body --max-time 60 --retry 4 --retry-delay 20 --retry-all-errors \
+              -X POST "$URL/rest/v1/rpc/sou_ativo" \
+              -H "apikey: $CHAVE" -H "Content-Type: application/json" -d '{}') || {
+              echo "::error::A nuvem não respondeu. Se estiver pausada, abra o projeto em https://supabase.com/dashboard e restaure."
+              echo "$resposta"; exit 1; }
+            [ "$resposta" = "false" ] || { echo "::error::Resposta inesperada: $resposta"; exit 1; }
+            echo "Consulta $i: ok"
+            sleep 5
+          done
+
+      # O GitHub desliga agendamentos de repositório público após 60 dias sem atividade.
+      # Se o último commit tiver mais de 30 dias, registra um novo.
+      - name: Manter o agendamento ligado
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARQUIVO: repos/${{ github.repository }}/contents/.github/ultima-atividade.txt
+        run: |
+          ultimo=$(gh api "repos/$GITHUB_REPOSITORY/commits?per_page=1" --jq '.[0].commit.committer.date')
+          dias=$(( ($(date +%s) - $(date -d "$ultimo" +%s)) / 86400 ))
+          echo "Último commit há $dias dias"
+          [ "$dias" -ge 30 ] || exit 0
+          sha=$(gh api "$ARQUIVO" --jq .sha 2>/dev/null) || sha=""
+          gh api -X PUT "$ARQUIVO" \
+            -f message="Mantém o agendamento ligado" \
+            -f content="$(date -u +%FT%TZ | base64)" \
+            ${sha:+-f sha="$sha"} --jq .commit.sha
